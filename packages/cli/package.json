@@ -26,6 +26,10 @@
     "./delivery": {
       "types": "./dist/delivery.d.ts",
       "import": "./dist/delivery.js"
+    },
+    "./export-grouped": {
+      "types": "./dist/export-grouped.d.ts",
+      "import": "./dist/export-grouped.js"
     }
   },
   "scripts": {

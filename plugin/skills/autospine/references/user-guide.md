@@ -142,6 +142,19 @@ node <skill>/scripts/autospine.mjs check-delivery "D:\素材\Wild\Wild.spine" --
 
 規則、上限表與工具查不到、要人工確認的項目（遮罩內面數、動畫高峰面數、實際 draw call、貼圖容量、圖片本身）見 [交付規範](delivery-conventions.md)。
 
+### 分組匯出：一組一份圖集
+
+遊戲同時載入的幾個骨架要共用一份圖集時（例如同一組輪帶的 Symbol），把分組寫進設定檔，改用 `export-grouped` 匯出，不要直接按 Spine 的匯出（Spine 4.0 只能全部一份或每個骨架一份）。每個骨架用自己的 `.spine`，檔名＝骨架名稱：
+
+```bash
+node <skill>/scripts/autospine.mjs export-grouped "D:素材Symbol" "D:素材Symbol_workuildsuild-01export" --groups="D:素材Symbolexport-groups.json"
+```
+
+- 設定檔寫執行環境、Spine 的匯出設定、每組的圖集名稱、骨架與頁數上限；格式見 [ADR-058](adr/ADR-058-grouped-atlas-export.md)。
+- 一組一份圖集，region 名稱不改，兩組都用到的圖兩邊各放一份。
+- 有附件在 Setup 和所有動畫都不會顯示卻還勾著匯出，就整個擋下、不匯出，並列出骨架／皮膚／插槽／附件；請在 Spine 把匯出勾掉。工具不會改 `.spine`。
+- 匯出後檢查缺圖、跨組的圖和頁數上限，報告寫在匯出資料夾旁邊。已經匯出的資料夾可以用 `check-delivery <放 .spine 的資料夾> --groups=<設定檔> --target=unity --export=<匯出資料夾>` 檢查。
+
 ## 分工與 Codex 第二意見（Claude Code）
 
 在 Claude Code 使用時，主對話負責需求、方案、關鍵姿勢與要怎麼改；匯出、查參考、建置比對與每個階段的檢查，會交給外掛內建的子代理，各自用合適的模型（[ADR-055](adr/ADR-055-plugin-subagents.md)）。建置子代理不能改方案，比對沒過只會回報，由你決定要不要改。

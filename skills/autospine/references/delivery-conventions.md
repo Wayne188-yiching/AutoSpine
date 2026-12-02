@@ -140,6 +140,26 @@ MCP：`autospine_check_delivery`（只讀工作區內的 JSON；`.spine`、匯�
 **E1 自動**：骨架檔的副檔名與匯出版本；匯出資料夾裡有 JSON 會提醒（遊戲讀二進位）。
 **E2 自動**：合圖頁面大小、Unity 的 2 次方正方形，以及該類型的合圖長邊上限（超過只提醒）。
 
+## 分組匯出（一組一份圖集）
+
+遊戲同時載入的幾個骨架（同一組輪帶的 Symbol、某個 Feature 的 Wild）要共用一份圖集時，用分組設定檔匯出（ADR-058）。Spine 4.0 的匯出只能「全部骨架一份圖集」或「每個骨架一份」，所以不要直接按 Spine 的匯出。
+
+```text
+node <skill>/scripts/autospine.mjs export-grouped <放 .spine 單檔的資料夾|a.spine b.spine ...> <新的匯出資料夾> --groups=<export-groups.json> [--target=...] [--report=<報告.json>]
+node <skill>/scripts/autospine.mjs check-delivery <放 .spine 單檔的資料夾> --groups=<export-groups.json> --target=... [--export=<匯出資料夾>]
+```
+
+- 分組設定檔：`target`（執行環境）、`preset`（Spine 的匯出設定，`export-binary` 並含 `packAtlas`；可直接寫在檔內，或寫相對於設定檔的路徑）、`groups`（每組 `name`、`atlas` 圖集檔名、`skeletons`、可選的 `maxPages`）、`keep`（程式切換、動畫裡不會顯示的附件，寫成 `骨架/皮膚/插槽/附件`，可用 `*`）。一個骨架只能在一組。
+- 來源是各骨架自己的 `.spine`（一個檔一個骨架，檔名＝骨架名稱），不需要總檔。
+- 一組輸出一份圖集（可以多頁）；region 名稱就是圖片路徑，不改；pma、間距、尺寸照 `preset`；兩組都用到的圖兩份圖集各放一份。骨架檔直接從各自的 `.spine` 匯出。
+- 工具不改來源 `.spine`，匯出前後比對來源的 sha256。
+- **G1 自動**：每個骨架都找得到 `.spine`、清單裡沒有不在任何一組的檔案、`.spine` 裡的骨架名稱和檔名相同、匯出資料夾有每個骨架的二進位檔、匯出期間來源沒有變。
+- **G2 自動**（缺圖 0）：骨架用到的每張圖都在自己那組的圖集裡；不在就列出骨架、圖，以及哪份圖集有這張圖。
+- **G3 自動**（跨組 0）：圖集裡不能有這組骨架都沒用到的圖（別組的圖，或沒人用的圖）。
+- **G4 自動**：頁數超過該組 `maxPages`。只報告，工具不會自己縮圖。
+- **G5 自動**（沒用到的圖不勾匯出）：任何皮膚在 Setup 和所有動畫都不會顯示的附件，還勾著 Export，就**擋下不匯出**，列出骨架／皮膚／插槽／附件與圖。顯示的判定：插槽的 Setup 附件（插槽全透明而且沒有動畫改顏色時不算），或動畫附件 key 切到的名稱；名稱先找該皮膚，再找 default；有 default 以外的皮膚時逐一算；顯示的 linkedmesh 會保留它的母網格。bounding box、clipping、path、point 不畫圖，不檢查。請美術在 Spine 把 Export 勾掉；程式會切換的附件寫進 `keep`。單一骨架的 `check-delivery`（沒給分組設定檔）也會列 G5，但只提醒。
+- 匯出完會在匯出資料夾旁邊寫 `<匯出資料夾>.report.json`（每組頁數、各骨架用到的頁、兩組共用的圖、輸出檔與來源的 sha256）和 `.spine.log`。結束碼 2 表示有錯誤或被擋下。
+
 ## 回傳內容
 
 - `.spine` 編輯檔、Skeleton Viewer 錄的預覽影片；多段動畫（In / Loop / Out）串接成一支。

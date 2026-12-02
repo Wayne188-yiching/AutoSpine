@@ -1,3 +1,5 @@
+import { unshownAttachments } from "./export-groups.js";
+
 type Json = Record<string, unknown>;
 
 /**
@@ -379,6 +381,13 @@ export function checkDelivery(
     else if (shown.every((s) => s.blend === "additive"))
       error("U1", "the setup pose shows only additive images");
   }
+
+  // G5: exported attachments that nothing shows (ADR-058); an error in a grouped export.
+  for (const u of unshownAttachments(doc))
+    warn(
+      "G5",
+      `skin ${u.skin}, slot ${u.slot}, attachment ${u.attachment} (${u.images.join(", ")}) is never shown in the setup pose or any animation; untick its Export in Spine`,
+    );
 
   // L1-L3: limits. Draw calls: one batch per run of the same blend mode in draw order.
   const blends = shown.map((s) => String(s.blend ?? "normal"));

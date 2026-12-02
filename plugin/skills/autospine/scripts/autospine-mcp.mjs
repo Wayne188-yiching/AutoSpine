@@ -33077,6 +33077,87 @@ function readImagesOnlyLayout(document2) {
   return layout;
 }
 
+// packages/spine/src/export-groups.ts
+var DRAWN = /* @__PURE__ */ new Set(["region", "mesh", "linkedmesh"]);
+var COLOR_TIMELINES = ["color", "twoColor", "rgba", "rgb", "alpha", "rgba2", "rgb2"];
+function skinMap(doc) {
+  let skins = doc.skins;
+  if (skins && !Array.isArray(skins))
+    skins = Object.entries(skins).map(([name, attachments2]) => ({ name, attachments: attachments2 }));
+  return new Map(
+    (skins ?? []).map((s2) => [
+      String(s2.name),
+      s2.attachments ?? {}
+    ])
+  );
+}
+function attachmentRegions(key, a) {
+  if (!DRAWN.has(String(a.type ?? "region"))) return [];
+  const path = String(a.path ?? a.name ?? key);
+  const seq = a.sequence;
+  if (!seq) return [path];
+  const start = seq.start ?? 1;
+  return Array.from(
+    { length: seq.count ?? 0 },
+    (_, i) => path + String(start + i).padStart(seq.digits ?? 0, "0")
+  );
+}
+function unshownAttachments(doc) {
+  const skins = skinMap(doc);
+  const active = [...skins.keys()].filter((s2) => s2 !== "default");
+  if (!active.length) active.push("default");
+  const used = /* @__PURE__ */ new Set();
+  const id = (skin, slot, name) => `${skin}\0${slot}\0${name}`;
+  const resolve7 = (skin, slot, name) => {
+    for (const s2 of [skin, "default"])
+      if (skins.get(s2)?.[slot]?.[name]) {
+        used.add(id(s2, slot, name));
+        return;
+      }
+  };
+  const slots = doc.slots ?? [];
+  const visible = (slot) => String(slot.color ?? "ffffffff").slice(6, 8).toLowerCase() !== "00";
+  for (const slot of slots)
+    if (slot.attachment && visible(slot))
+      for (const skin of active) resolve7(skin, String(slot.name), String(slot.attachment));
+  for (const anim of Object.values(doc.animations ?? {})) {
+    const timelines = anim.slots ?? {};
+    for (const slot of slots) {
+      const tl = timelines[String(slot.name)] ?? {};
+      const keys = tl.attachment ?? [];
+      const names = [];
+      const coloured = COLOR_TIMELINES.some((t) => t in tl);
+      if (slot.attachment && !(keys.length && Number(keys[0].time ?? 0) === 0)) {
+        if (visible(slot) || coloured) names.push(String(slot.attachment));
+      }
+      for (const k of keys) if (typeof k.name === "string") names.push(k.name);
+      for (const skin of active) for (const n of names) resolve7(skin, String(slot.name), n);
+    }
+  }
+  for (let changed = true; changed; ) {
+    changed = false;
+    for (const [skin, bySlot] of skins)
+      for (const [slot, list] of Object.entries(bySlot))
+        for (const [name, a] of Object.entries(list)) {
+          if (a.type !== "linkedmesh" || !used.has(id(skin, slot, name))) continue;
+          const parent = id(String(a.skin ?? "default"), slot, String(a.parent));
+          if (!used.has(parent)) {
+            used.add(parent);
+            changed = true;
+          }
+        }
+  }
+  const out = [];
+  for (const [skin, bySlot] of skins)
+    for (const [slot, list] of Object.entries(bySlot))
+      for (const [name, a] of Object.entries(list)) {
+        const images = attachmentRegions(name, a);
+        if (images.length && !used.has(id(skin, slot, name)))
+          out.push({ skin, slot, attachment: name, type: String(a.type ?? "region"), images });
+      }
+  return out;
+}
+
 // packages/spine/src/delivery-check.ts
 var DELIVERY_TARGETS = {
   /** Cocos Creator runtime: Spine 3.8. */
@@ -33326,6 +33407,11 @@ function checkDelivery(doc, target, options = {}) {
     else if (shown.every((s2) => s2.blend === "additive"))
       error("U1", "the setup pose shows only additive images");
   }
+  for (const u of unshownAttachments(doc))
+    warn(
+      "G5",
+      `skin ${u.skin}, slot ${u.slot}, attachment ${u.attachment} (${u.images.join(", ")}) is never shown in the setup pose or any animation; untick its Export in Spine`
+    );
   const blends = shown.map((s2) => String(s2.blend ?? "normal"));
   const drawCalls = blends.length ? 1 + blends.slice(1).filter((b, i) => b !== blends[i]).length : 0;
   const table = options.largeBoard && kind in DELIVERY_LIMITS_LARGE_BOARD ? DELIVERY_LIMITS_LARGE_BOARD : DELIVERY_LIMITS;
@@ -33583,7 +33669,7 @@ async function buildJobFile(jobPath) {
 }
 
 // packages/cli/dist/version.js
-var AUTOSPINE_VERSION = "0.5.26";
+var AUTOSPINE_VERSION = "0.5.29";
 
 // packages/mcp/dist/api-schema.js
 function advertisedSchema(schema) {
@@ -44164,7 +44250,7 @@ var toolSchemas = {
   }, strict5)
 };
 var descriptions = {
-  autospine_check_delivery: "Check a workspace-local Spine JSON (3.8 or 4.x) against a game runtime's delivery conventions (ADR-053; target cocos = Spine 3.8.99, unity = 4.0.56, unity-4.1 = 4.1.24): editor version, names, an untouched and unkeyed root with one Actor bone, normal/additive blends with _Add on additive slots, no point attachments, clipping masks (one with 4-8 points for cocos, none for unity), at most 5 bones per weighted vertex, language text and number images, first keys on frame 0, loop seams, matching keyed timelines across Start/Loop/End parts, and the bone, setup triangle and draw-call limits of `kind`. Read-only; the runtime export folder (.skel/.atlas), the item folder (F1-F5) and .spine projects are checked by the CLI `autospine check-delivery`. Peak triangles while animating, triangles inside a mask and real draw calls need Spine's Metrics view.",
+  autospine_check_delivery: "Check a workspace-local Spine JSON (3.8 or 4.x) against a game runtime's delivery conventions (ADR-053; target cocos = Spine 3.8.99, unity = 4.0.56, unity-4.1 = 4.1.24): editor version, names, an untouched and unkeyed root with one Actor bone, normal/additive blends with _Add on additive slots, no point attachments, clipping masks (one with 4-8 points for cocos, none for unity), at most 5 bones per weighted vertex, language text and number images, first keys on frame 0, loop seams, matching keyed timelines across Start/Loop/End parts, the bone, setup triangle and draw-call limits of `kind`, and (warning G5) exported attachments that no skin shows. Read-only; the runtime export folder (.skel/.atlas), the item folder (F1-F5) and .spine projects are checked by the CLI `autospine check-delivery`. Peak triangles while animating, triangles inside a mask and real draw calls need Spine's Metrics view.",
   autospine_reduce_keys: "Reduce the keys of a workspace-local Spine 4.0 JSON (ADR-044) into a NEW workspace-local directory, in `fidelity` (fewest keys within the limit, refitted Spine Bezier curves) and/or `posable` (shared pose frames for main bones on whole frames, follow parts on their own turns) mode, each with its own world-vertex limit (px; default by mode from the skeleton size; never widened to reach a ratio). Every result is played on the official runtime against the untouched source (hierarchy, weights, IK/transform/path, deform): max and RMS vertex error, worst time and part, pose nodes, contact slide, follow lag, loop seam, discrete states; keys are added where it is off and timelines fall back to the original past the budget. Writes per mode <name>.json and key-report.json, plus summary.json and key-reduction-report.html/.md. The Spine editor import/export check runs only from the CLI (`autospine reduce-keys`); `video: true` renders original | modes with ffmpeg and the images. Not an artist approval.",
   autospine_compile_character: "Compile explicit multi-part engine IR, bone/attachment/rgba/deform timelines, convex clipping and native IK/Transform to Spine 4.0 JSON in memory; no automatic anatomy or artist approval.",
   autospine_build_keypose_animation: "Compile a pose table (beats) plus follow/saccade/settle/cycle timing rules into a sparse AnimationSpec with per-key curves (ADR-011); beat timing is the caller's input.",
