@@ -9,6 +9,7 @@ import {
   attachmentImagePaths,
   checkDelivery,
   isTextOrNumber,
+  parseAtlasPages,
   type DeliveryCheck,
   type DeliveryKind,
   type DeliveryRow,
@@ -151,7 +152,7 @@ async function checkFolder(
   // F3, F4: image sizes outside the images folder (atlas pages excepted).
   const pages = new Set<string>();
   for (const f of files.filter((f) => /\.atlas(\.txt)?$/i.test(f)))
-    for (const p of atlasPages(await readFile(f, "utf8"))) pages.add(p.file.toLowerCase());
+    for (const p of parseAtlasPages(await readFile(f, "utf8"))) pages.add(p.file.toLowerCase());
   for (const f of files.filter((f) => IMAGE.test(f))) {
     const name = basename(f);
     // Not the parts (Images, layer exports in a PSD folder) and not atlas pages.
@@ -187,28 +188,8 @@ async function checkFolder(
   return { rows, ...(exportDir ? { exportDir } : {}), exportImageBytes };
 }
 
-/** An atlas's pages: file, size and region names (3.8 and 4.x layouts). */
-function atlasPages(text: string) {
-  const pages: { file: string; size: [number, number] | null; regions: string[] }[] = [];
-  for (const line of text.split(/\r?\n/)) {
-    if (!line.trim() || /^\s/.test(line)) continue;
-    const s = line.trim();
-    if (/\.(png|jpe?g|webp)$/i.test(s) && !s.includes(":"))
-      pages.push({ file: s, size: null, regions: [] });
-    else if (s.includes(":")) {
-      const [key, value] = s.split(":");
-      const page = pages.at(-1);
-      if (key!.trim() === "size" && page && !page.size) {
-        const [w, h] = value!.split(",").map(Number);
-        page.size = [w!, h!];
-      }
-    } else pages.at(-1)?.regions.push(s);
-  }
-  return pages;
-}
-
 /** E1-E3: the runtime export's files, versions and atlas pages. */
-async function checkExport(
+export async function checkExport(
   dir: string,
   target: DeliveryTarget,
   kind: DeliveryKind,
@@ -259,7 +240,7 @@ async function checkExport(
         level: "error",
         message: `${rel(f)}: the ${target} runtime reads ${spec.atlas}`,
       });
-    for (const p of atlasPages(await readFile(f, "utf8"))) {
+    for (const p of parseAtlasPages(await readFile(f, "utf8"))) {
       const [w, h] = p.size ?? [0, 0];
       if (Math.max(w, h) > 2048)
         rows.push({

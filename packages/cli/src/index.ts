@@ -21,6 +21,7 @@ import { AUTOSPINE_VERSION } from "./version.js";
 import { prepareRigFile, applyRigMotionFile } from "./rig.js";
 import { reduceKeysFiles, type ReduceKeysFileOptions } from "./keys.js";
 import { checkDeliveryFiles } from "./delivery.js";
+import { checkGroupedDelivery, exportGroupedFiles } from "./export-grouped.js";
 import {
   DELIVERY_KINDS,
   DELIVERY_TARGETS,
@@ -112,6 +113,8 @@ const characterUsage = `Character commands (ADR-017):
   autospine check-video-fit <plan.json> <build-dir> <new-dir> [--animation=name] [--video=file] [--start=s] [--ignore=slot,...]
   autospine deliver <plan.json> <build-dir> <delivery-dir> [<artist.json>] [--name=file] [--images=dir] [--spine=exe] [--spine-version=4.0.64] [--replace] [--force] [--no-video] [--no-reference] [--target=cocos|unity|unity-4.1] [--kind=type] [--large-board]
   autospine check-delivery <skeleton.json|project.spine> --target=cocos|unity|unity-4.1 [--kind=type] [--large-board] [--export=dir] [--folder=dir|--no-folder] [--spine=exe]
+  autospine check-delivery <projects-dir|project.spine...> --groups=export-groups.json --target=cocos|unity|unity-4.1 [--export=dir] [--spine=exe]
+  autospine export-grouped <projects-dir|project.spine...> <new-output-dir> --groups=export-groups.json [--target=cocos|unity|unity-4.1] [--report=file] [--spine=exe]
   autospine reduce-keys <input.json|input.spine> <new-output-dir> [--mode=both|fidelity|posable] [--fidelity-max=px] [--fidelity-rms=px] [--posable-max=px] [--posable-rms=px] [--fps=n] [--animations=a,b] [--kinds=bone,deform,slot,ik,transform,path] [--skip=name,...] [--lock=[animation::]timeline[@seconds],...] [--loops=a,b] [--baseline=original.json|.spine] [--color-tolerance=0..1] [--local-share=0..1] [--substeps=n] [--max-insertions=n] [--no-protect-events] [--spine=exe] [--spine-version=4.0.64] [--no-spine] [--images=dir] [--no-video] [--height=px] [--font=file]`;
 /** --target, --kind and --large-board of deliver and check-delivery (ADR-053). */
 function deliveryFlags(
@@ -137,6 +140,34 @@ ${characterUsage}`);
     ...(kind ? { kind: kind as DeliveryKind } : {}),
     ...(flags.has("large-board") ? { largeBoard: true } : {}),
   };
+}
+/** The rows and group table of export-grouped and check-delivery --groups (ADR-058). */
+function printGrouped(r: {
+  rows: { id: string; level: string; message: string }[];
+  groups?: {
+    name: string;
+    atlas: string;
+    regions: number | null;
+    pages: { file: string; size: string }[];
+    maxPages?: number;
+    images: number;
+  }[];
+  totals?: { missing: number; extra: number; unshown: number; overPages: number };
+}) {
+  for (const g of r.groups ?? [])
+    console.log(
+      `${g.name}: ${g.atlas}, ${g.images} images drawn, ${
+        g.regions === null
+          ? "no atlas checked"
+          : `${g.regions} regions, ${g.pages.length}${g.maxPages ? `/${g.maxPages}` : ""} pages ${g.pages.map((p) => `${p.file} ${p.size}`).join(", ")}`
+      }`,
+    );
+  if (r.totals)
+    console.log(
+      `missing ${r.totals.missing}, other groups' or unused images ${r.totals.extra}, never shown but exported ${r.totals.unshown}, groups over maxPages ${r.totals.overPages}`,
+    );
+  for (const row of r.rows)
+    console.log(`${row.level === "error" ? "FAIL" : "WARN"} ${row.id}  ${row.message}`);
 }
 async function characterCommand(args: string[]): Promise<boolean> {
   const flags = new Map(
@@ -378,6 +409,23 @@ async function characterCommand(args: string[]): Promise<boolean> {
       return true;
     }
     case "check-delivery": {
+      if (flags.has("groups")) {
+        if (p.length < 2 || !flags.get("groups")) throw new Error(characterUsage);
+        known("target", "groups", "export", "spine");
+        const grouped = await checkGroupedDelivery(
+          p.slice(1),
+          deliveryFlags(flags, true).target!,
+          flags.get("groups")!,
+          {
+            ...(flags.get("export") ? { exportDir: flags.get("export")! } : {}),
+            ...(flags.get("spine") ? { spine: flags.get("spine")! } : {}),
+          },
+        );
+        printGrouped(grouped);
+        console.log(grouped.pass ? "MEETS THE GROUPED EXPORT RULES" : "NOT PASSED");
+        if (!grouped.pass) process.exitCode = 2;
+        return true;
+      }
       if (p.length !== 2) throw new Error(characterUsage);
       known("target", "kind", "large-board", "export", "spine", "folder", "no-folder");
       if (flags.has("folder") && flags.has("no-folder"))
@@ -408,6 +456,27 @@ ${characterUsage}`);
         );
       console.log(check.pass ? "MEETS THE DELIVERY CONVENTIONS" : "NOT PASSED");
       if (!check.pass) process.exitCode = 2;
+      return true;
+    }
+    case "export-grouped": {
+      if (p.length < 3 || !flags.get("groups")) throw new Error(characterUsage);
+      known("target", "groups", "report", "spine");
+      const target = deliveryFlags(flags, false).target;
+      const result = await exportGroupedFiles(p.slice(1, -1), flags.get("groups")!, p.at(-1)!, {
+        ...(target ? { target } : {}),
+        ...(flags.get("report") ? { report: flags.get("report")! } : {}),
+        ...(flags.get("spine") ? { spine: flags.get("spine")! } : {}),
+      });
+      printGrouped(result);
+      console.log(`report: ${result.report}`);
+      console.log(
+        result.blocked
+          ? "BLOCKED: nothing exported; fix the rows above in Spine and export again"
+          : result.pass
+            ? `EXPORTED ${Object.keys(result.outputFiles).length} files to ${result.output as string}`
+            : "EXPORTED, NOT PASSED",
+      );
+      if (!result.pass) process.exitCode = 2;
       return true;
     }
     case "reduce-keys": {

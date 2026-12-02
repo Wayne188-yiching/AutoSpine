@@ -19334,8 +19334,8 @@ var require_dist = __commonJS({
 });
 
 // packages/cli/dist/index.js
-import { readFile as readFile7, writeFile as writeFile5 } from "node:fs/promises";
-import { basename as basename6, dirname as dirname6, extname as extname4, resolve as resolve6 } from "node:path";
+import { readFile as readFile8, writeFile as writeFile6 } from "node:fs/promises";
+import { basename as basename7, dirname as dirname7, extname as extname5, resolve as resolve7 } from "node:path";
 
 // packages/cli/dist/build.js
 import { lstat, mkdir, mkdtemp, readFile as readFile2, rename, stat, writeFile } from "node:fs/promises";
@@ -31321,7 +31321,7 @@ function buildKeyposeAnimation(rig, spec) {
       fail2("KEYPOSE_RULE", `A [x, y] gain needs a two-channel control (${id})`);
     return typeof gain === "number" ? Array(arity(id)).fill(gain) : [...gain];
   };
-  const resolve7 = (r) => {
+  const resolve8 = (r) => {
     const rest = REST[controls.get(r.control).channel];
     if (r.rule === "settle") {
       const to = r.to === void 0 ? rest : vec(r.control, r.to, "settle to");
@@ -31366,7 +31366,7 @@ function buildKeyposeAnimation(rig, spec) {
     const waiting = [];
     for (const r of pending)
       if ((r.rule === "follow" || r.rule === "saccade") && !tracks.has(r.source)) waiting.push(r);
-      else tracks.set(r.control, resolve7(r));
+      else tracks.set(r.control, resolve8(r));
     if (waiting.length === pending.length)
       fail2(
         "KEYPOSE_CYCLE",
@@ -33535,6 +33535,267 @@ function for38(doc) {
   return doc;
 }
 
+// packages/spine/src/export-groups.ts
+function parseExportGroups(raw) {
+  const problems = [];
+  const c = raw;
+  if (!c || typeof c !== "object" || !Array.isArray(c.groups) || !c.groups.length)
+    throw new Error("GROUPS_CONFIG: the groups file needs a non-empty `groups` list");
+  if (c.target !== void 0 && !(c.target in DELIVERY_TARGETS))
+    problems.push(`target ${String(c.target)}: use ${Object.keys(DELIVERY_TARGETS).join(", ")}`);
+  if (c.preset !== void 0 && typeof c.preset !== "string" && typeof c.preset !== "object")
+    problems.push("preset is a settings object or a path");
+  if (c.keep !== void 0 && !(Array.isArray(c.keep) && c.keep.every((k) => typeof k === "string")))
+    problems.push("keep is a list of skeleton/skin/slot/attachment patterns");
+  const seen = /* @__PURE__ */ new Map();
+  const atlases = /* @__PURE__ */ new Set();
+  const names = /* @__PURE__ */ new Set();
+  for (const [i, g] of c.groups.entries()) {
+    const label = typeof g?.name === "string" && g.name ? g.name : `#${i + 1}`;
+    if (typeof g?.name !== "string" || !g.name) problems.push(`group ${label}: no name`);
+    else if (names.has(g.name)) problems.push(`group ${g.name} is listed twice`);
+    else names.add(g.name);
+    if (typeof g?.atlas !== "string" || !/^[^\\/:*?"<>|]+$/.test(g.atlas))
+      problems.push(`group ${label}: atlas is a file name without folders`);
+    else if (atlases.has(g.atlas.toLowerCase()))
+      problems.push(`group ${label}: atlas ${g.atlas} is used by another group`);
+    else atlases.add(g.atlas.toLowerCase());
+    if (g?.maxPages !== void 0 && !(Number.isInteger(g.maxPages) && g.maxPages > 0))
+      problems.push(`group ${label}: maxPages is a whole number above 0`);
+    if (!Array.isArray(g?.skeletons) || !g.skeletons.length)
+      problems.push(`group ${label}: no skeletons`);
+    else
+      for (const s2 of g.skeletons) {
+        if (typeof s2 !== "string" || !s2) problems.push(`group ${label}: a skeleton has no name`);
+        else if (seen.has(s2))
+          problems.push(`skeleton ${s2} is in group ${seen.get(s2)} and in group ${label}`);
+        else seen.set(s2, label);
+      }
+  }
+  if (problems.length) throw new Error(`GROUPS_CONFIG: ${problems.join("; ")}`);
+  return c;
+}
+function groupedSkeletons(config) {
+  return config.groups.flatMap((g) => g.skeletons);
+}
+var DRAWN = /* @__PURE__ */ new Set(["region", "mesh", "linkedmesh"]);
+var COLOR_TIMELINES = ["color", "twoColor", "rgba", "rgb", "alpha", "rgba2", "rgb2"];
+function skinMap(doc) {
+  let skins = doc.skins;
+  if (skins && !Array.isArray(skins))
+    skins = Object.entries(skins).map(([name, attachments2]) => ({ name, attachments: attachments2 }));
+  return new Map(
+    (skins ?? []).map((s2) => [
+      String(s2.name),
+      s2.attachments ?? {}
+    ])
+  );
+}
+function attachmentRegions(key, a) {
+  if (!DRAWN.has(String(a.type ?? "region"))) return [];
+  const path = String(a.path ?? a.name ?? key);
+  const seq = a.sequence;
+  if (!seq) return [path];
+  const start = seq.start ?? 1;
+  return Array.from(
+    { length: seq.count ?? 0 },
+    (_, i) => path + String(start + i).padStart(seq.digits ?? 0, "0")
+  );
+}
+function skeletonRegions(doc) {
+  const out = /* @__PURE__ */ new Set();
+  for (const slots of skinMap(doc).values())
+    for (const list of Object.values(slots))
+      for (const [key, a] of Object.entries(list))
+        for (const r of attachmentRegions(key, a)) out.add(r);
+  return out;
+}
+function unshownAttachments(doc) {
+  const skins = skinMap(doc);
+  const active = [...skins.keys()].filter((s2) => s2 !== "default");
+  if (!active.length) active.push("default");
+  const used = /* @__PURE__ */ new Set();
+  const id = (skin, slot, name) => `${skin}\0${slot}\0${name}`;
+  const resolve8 = (skin, slot, name) => {
+    for (const s2 of [skin, "default"])
+      if (skins.get(s2)?.[slot]?.[name]) {
+        used.add(id(s2, slot, name));
+        return;
+      }
+  };
+  const slots = doc.slots ?? [];
+  const visible = (slot) => String(slot.color ?? "ffffffff").slice(6, 8).toLowerCase() !== "00";
+  for (const slot of slots)
+    if (slot.attachment && visible(slot))
+      for (const skin of active) resolve8(skin, String(slot.name), String(slot.attachment));
+  for (const anim of Object.values(doc.animations ?? {})) {
+    const timelines = anim.slots ?? {};
+    for (const slot of slots) {
+      const tl = timelines[String(slot.name)] ?? {};
+      const keys = tl.attachment ?? [];
+      const names = [];
+      const coloured = COLOR_TIMELINES.some((t) => t in tl);
+      if (slot.attachment && !(keys.length && Number(keys[0].time ?? 0) === 0)) {
+        if (visible(slot) || coloured) names.push(String(slot.attachment));
+      }
+      for (const k of keys) if (typeof k.name === "string") names.push(k.name);
+      for (const skin of active) for (const n of names) resolve8(skin, String(slot.name), n);
+    }
+  }
+  for (let changed = true; changed; ) {
+    changed = false;
+    for (const [skin, bySlot] of skins)
+      for (const [slot, list] of Object.entries(bySlot))
+        for (const [name, a] of Object.entries(list)) {
+          if (a.type !== "linkedmesh" || !used.has(id(skin, slot, name))) continue;
+          const parent = id(String(a.skin ?? "default"), slot, String(a.parent));
+          if (!used.has(parent)) {
+            used.add(parent);
+            changed = true;
+          }
+        }
+  }
+  const out = [];
+  for (const [skin, bySlot] of skins)
+    for (const [slot, list] of Object.entries(bySlot))
+      for (const [name, a] of Object.entries(list)) {
+        const images = attachmentRegions(name, a);
+        if (images.length && !used.has(id(skin, slot, name)))
+          out.push({ skin, slot, attachment: name, type: String(a.type ?? "region"), images });
+      }
+  return out;
+}
+function keepMatcher(patterns = []) {
+  const res = patterns.map(
+    (p) => new RegExp(
+      `^${p.split("*").map((s2) => s2.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join(".*")}$`
+    )
+  );
+  return (u) => res.some((r) => r.test(`${u.skeleton ?? ""}/${u.skin}/${u.slot}/${u.attachment}`));
+}
+function parseAtlasPages(text) {
+  const pages = [];
+  for (const line of text.replace(/^\uFEFF/, "").split(/\r?\n/)) {
+    if (!line.trim() || /^\s/.test(line)) continue;
+    const s2 = line.trim();
+    if (/\.(png|jpe?g|webp)$/i.test(s2) && !s2.includes(":"))
+      pages.push({ file: s2, size: null, regions: [] });
+    else if (s2.includes(":")) {
+      const [key, value] = s2.split(":");
+      const page = pages.at(-1);
+      if (key.trim() === "size" && page && !page.size) {
+        const [w, h] = value.split(",").map(Number);
+        page.size = [w, h];
+      }
+    } else pages.at(-1)?.regions.push(s2);
+  }
+  return pages;
+}
+function checkExportGroups(config, docs2, atlases) {
+  const rows = [];
+  const error = (id, message) => rows.push({ id, level: "error", message });
+  const keep = keepMatcher(config.keep);
+  const unshown = [];
+  for (const s2 of groupedSkeletons(config)) {
+    if (!docs2[s2]) continue;
+    for (const u of unshownAttachments(docs2[s2])) {
+      const row = { skeleton: s2, ...u };
+      if (keep(row)) continue;
+      unshown.push(row);
+      error(
+        "G5",
+        `${s2} skin ${u.skin}, slot ${u.slot}, attachment ${u.attachment} (${u.type}, ${u.images.join(", ")}) is never shown in the setup pose or any animation but is exported; untick its Export in Spine`
+      );
+    }
+  }
+  const need = new Map(
+    groupedSkeletons(config).map((s2) => [
+      s2,
+      docs2[s2] ? skeletonRegions(docs2[s2]) : /* @__PURE__ */ new Set()
+    ])
+  );
+  const groupNeed = new Map(
+    config.groups.map((g) => [g.name, new Set(g.skeletons.flatMap((s2) => [...need.get(s2)]))])
+  );
+  const drawnBy = /* @__PURE__ */ new Map();
+  for (const [g, images] of groupNeed)
+    for (const i of images) drawnBy.set(i, [...drawnBy.get(i) ?? [], g]);
+  const groups = [];
+  let overPages = 0;
+  for (const g of config.groups) {
+    const pages = atlases?.[g.name];
+    const regions = pages ? new Set(pages.flatMap((p) => p.regions)) : null;
+    const summary = {
+      name: g.name,
+      atlas: g.atlas,
+      skeletons: g.skeletons,
+      regions: regions?.size ?? null,
+      pages: (pages ?? []).map((p) => ({
+        file: p.file,
+        size: p.size ? `${p.size[0]}x${p.size[1]}` : "?",
+        regions: p.regions.length
+      })),
+      ...g.maxPages ? { maxPages: g.maxPages } : {},
+      images: groupNeed.get(g.name).size,
+      missing: [],
+      extra: [],
+      perSkeleton: []
+    };
+    groups.push(summary);
+    if (!atlases) continue;
+    if (!pages || !regions) {
+      error("G2", `group ${g.name}: no atlas ${g.atlas}`);
+      continue;
+    }
+    for (const s2 of g.skeletons) {
+      const images = need.get(s2);
+      summary.perSkeleton.push({
+        skeleton: s2,
+        images: images.size,
+        pagesUsed: pages.filter((p) => p.regions.some((r) => images.has(r))).map((p) => p.file)
+      });
+      for (const image of [...images].sort())
+        if (!regions.has(image)) {
+          summary.missing.push({ skeleton: s2, image });
+          const elsewhere = config.groups.filter((o) => o !== g && atlases[o.name]?.some((p) => p.regions.includes(image))).map((o) => o.atlas);
+          error(
+            "G2",
+            `${s2} (group ${g.name}) draws ${image}, which ${g.atlas} does not hold${elsewhere.length ? ` (only ${elsewhere.join(", ")} does)` : ""}`
+          );
+        }
+    }
+    for (const image of [...regions].sort())
+      if (!groupNeed.get(g.name).has(image)) {
+        const by = drawnBy.get(image) ?? [];
+        summary.extra.push({ image, drawnBy: by });
+        error(
+          "G3",
+          `${g.atlas} holds ${image}, which no skeleton of group ${g.name} draws${by.length ? ` (group ${by.join(", ")} draws it)` : ""}`
+        );
+      }
+    if (g.maxPages && pages.length > g.maxPages) {
+      overPages++;
+      error(
+        "G4",
+        `group ${g.name}: ${g.atlas} has ${pages.length} pages, more than maxPages ${g.maxPages}`
+      );
+    }
+  }
+  const shared = [...drawnBy].filter(([, gs]) => gs.length > 1).map(([image, gs]) => ({ image, groups: gs })).sort((a, b) => a.image.localeCompare(b.image));
+  return {
+    rows,
+    groups,
+    shared,
+    unshown,
+    totals: {
+      missing: groups.reduce((n, g) => n + g.missing.length, 0),
+      extra: groups.reduce((n, g) => n + g.extra.length, 0),
+      unshown: unshown.length,
+      overPages
+    }
+  };
+}
+
 // packages/spine/src/delivery-check.ts
 var DELIVERY_TARGETS = {
   /** Cocos Creator runtime: Spine 3.8. */
@@ -33806,6 +34067,11 @@ function checkDelivery(doc, target, options = {}) {
     else if (shown.every((s2) => s2.blend === "additive"))
       error("U1", "the setup pose shows only additive images");
   }
+  for (const u of unshownAttachments(doc))
+    warn(
+      "G5",
+      `skin ${u.skin}, slot ${u.slot}, attachment ${u.attachment} (${u.images.join(", ")}) is never shown in the setup pose or any animation; untick its Export in Spine`
+    );
   const blends = shown.map((s2) => String(s2.blend ?? "normal"));
   const drawCalls = blends.length ? 1 + blends.slice(1).filter((b, i) => b !== blends[i]).length : 0;
   const table = options.largeBoard && kind in DELIVERY_LIMITS_LARGE_BOARD ? DELIVERY_LIMITS_LARGE_BOARD : DELIVERY_LIMITS;
@@ -43285,9 +43551,9 @@ async function compareOneVideo(sk, texture, animation, loop, fps, exclude, job, 
       pose(sk, animation, frameTime(f, N, D, fps));
       const canvas = render(sk, texture, view, owner);
       const build = f === 0 ? build0 : { width: W, height: H, rgb: flatten2(canvas, W, H, bgUnit) };
-      const rm4 = foregroundMask(ref, bg), bm = foregroundMask(build, bg);
-      ious.push(iou(rm4, bm));
-      const a = maskStats(rm4, W, H), b = maskStats(bm, W, H);
+      const rm5 = foregroundMask(ref, bg), bm = foregroundMask(build, bg);
+      ious.push(iou(rm5, bm));
+      const a = maskStats(rm5, W, H), b = maskStats(bm, W, H);
       refC.push([a.cx, a.cy]);
       buildC.push([b.cx, b.cy]);
       const gr = f === 0 ? gRef0 : halfGray(ref), gb = f === 0 ? gBuild0 : halfGray(build);
@@ -44230,7 +44496,7 @@ async function fitVideoFiles(planPath, buildDir, outDir, opts = {}) {
   return result;
 }
 function videoHints(rows, ious, figure, parts, count, fps, mirrored = [], deformation) {
-  const failed = (prefix) => rows.some((r) => r.id.startsWith(prefix) && !r.ok);
+  const failed2 = (prefix) => rows.some((r) => r.id.startsWith(prefix) && !r.ok);
   const hints = [];
   const groups = [];
   for (const m of [...mirrored].sort((a, b) => a.frames[0] - b.frames[0])) {
@@ -44244,17 +44510,17 @@ function videoHints(rows, ious, figure, parts, count, fps, mirrored = [], deform
     hints.push(`drawn mirrored (left-right) in the reference on frames ${g.frames[0]}-${g.frames[1]}: ${g.parts.join(", ")}`);
   if (ious.length < count)
     hints.push(`the reference video ends after ${ious.length} of ${count} frames; only those were compared`);
-  if (failed("V1")) {
+  if (failed2("V1")) {
     const worst = ious.reduce((w, v, i) => v < ious[w] ? i : w, 0);
     hints.push(`outline differs most at frame ${worst} (${(worst / fps).toFixed(2)}s, overlap ${ious[worst].toFixed(2)}): pose, placement or size`);
   }
-  if (failed("V3")) {
+  if (failed2("V3")) {
     if (Math.abs(figure.lag) > VIDEO_ACCEPTANCE.maxLagFrames)
       hints.push(`the whole figure moves ${Math.abs(figure.lag)} frames ${figure.lag > 0 ? "later" : "earlier"} than the reference`);
     if (figure.amplitude < VIDEO_ACCEPTANCE.amplitudeLow || figure.amplitude > VIDEO_ACCEPTANCE.amplitudeHigh)
       hints.push(`the whole figure moves ${figure.amplitude.toFixed(2)}x as far as the reference (${figure.amplitude < 1 ? "too small" : "too big"})`);
   }
-  if (failed("V2"))
+  if (failed2("V2"))
     for (const p of judgedParts(parts, ious.length).filter((p2) => p2.median > VIDEO_ACCEPTANCE.partMedian).slice(0, 4)) {
       const notes = [`off by ${(p.median * 100).toFixed(1)}% of the height`];
       if ((p.correlation ?? 0) < 0.6) {
@@ -44269,7 +44535,7 @@ function videoHints(rows, ious, figure, parts, count, fps, mirrored = [], deform
         notes.push(`moves ${p.amplitude.toFixed(2)}x (too big)`);
       hints.push(`${p.part}: ${notes.join(", ")}`);
     }
-  if (failed("V4"))
+  if (failed2("V4"))
     hints.push("the loop's last frame does not match its first: a visible jump");
   for (const [part, c] of Object.entries(deformation?.collapses ?? {}))
     hints.push(`${part}: squashed to ${c.ratio.toFixed(2)} of its own width on frames ${c.frames[0]}-${c.frames[1]}, a line on screen; hide it there (attachment off) if the reference hides it`);
@@ -44928,7 +45194,7 @@ async function checkFolder(folder, skeletonDir, doc, target, kind) {
   }
   const pages = /* @__PURE__ */ new Set();
   for (const f of files.filter((f2) => /\.atlas(\.txt)?$/i.test(f2)))
-    for (const p of atlasPages(await readFile6(f, "utf8")))
+    for (const p of parseAtlasPages(await readFile6(f, "utf8")))
       pages.add(p.file.toLowerCase());
   for (const f of files.filter((f2) => IMAGE.test(f2))) {
     const name = basename5(f);
@@ -44961,26 +45227,6 @@ async function checkFolder(folder, skeletonDir, doc, target, kind) {
     if (IMAGE.test(f) && parts(f).includes("export"))
       exportImageBytes += (await stat3(f)).size;
   return { rows, ...exportDir ? { exportDir } : {}, exportImageBytes };
-}
-function atlasPages(text) {
-  const pages = [];
-  for (const line of text.split(/\r?\n/)) {
-    if (!line.trim() || /^\s/.test(line))
-      continue;
-    const s2 = line.trim();
-    if (/\.(png|jpe?g|webp)$/i.test(s2) && !s2.includes(":"))
-      pages.push({ file: s2, size: null, regions: [] });
-    else if (s2.includes(":")) {
-      const [key, value] = s2.split(":");
-      const page = pages.at(-1);
-      if (key.trim() === "size" && page && !page.size) {
-        const [w, h] = value.split(",").map(Number);
-        page.size = [w, h];
-      }
-    } else
-      pages.at(-1)?.regions.push(s2);
-  }
-  return pages;
 }
 async function checkExport(dir, target, kind) {
   const spec = DELIVERY_TARGETS[target];
@@ -45027,7 +45273,7 @@ async function checkExport(dir, target, kind) {
         level: "error",
         message: `${rel(f)}: the ${target} runtime reads ${spec.atlas}`
       });
-    for (const p of atlasPages(await readFile6(f, "utf8"))) {
+    for (const p of parseAtlasPages(await readFile6(f, "utf8"))) {
       const [w, h] = p.size ?? [0, 0];
       if (Math.max(w, h) > 2048)
         rows.push({
@@ -45126,6 +45372,285 @@ async function checkDeliveryFiles(input, target, opts = {}) {
   };
 }
 
+// packages/cli/dist/export-grouped.js
+import { createHash as createHash4 } from "node:crypto";
+import { existsSync as existsSync4 } from "node:fs";
+import { copyFile as copyFile3, mkdir as mkdir4, mkdtemp as mkdtemp3, readFile as readFile7, readdir as readdir5, rm as rm4, stat as stat4, writeFile as writeFile5 } from "node:fs/promises";
+import { tmpdir as tmpdir2 } from "node:os";
+import { basename as basename6, dirname as dirname6, extname as extname4, join as join5, resolve as resolve6 } from "node:path";
+async function readGroupsFile(path) {
+  const file = resolve6(path);
+  let raw;
+  try {
+    raw = JSON.parse((await readFile7(file, "utf8")).replace(/^\uFEFF/, ""));
+  } catch (e) {
+    throw new Error(`GROUPS_CONFIG: ${file}: ${e.message}`, { cause: e });
+  }
+  const config = parseExportGroups(raw);
+  let preset;
+  if (typeof config.preset === "string") {
+    const p = resolve6(dirname6(file), config.preset);
+    preset = JSON.parse((await readFile7(p, "utf8")).replace(/^\uFEFF/, ""));
+  } else
+    preset = config.preset;
+  return { file, config, preset };
+}
+async function groupSources(inputs, config) {
+  const rows = [];
+  const sources = {};
+  const wanted = groupedSkeletons(config);
+  if (inputs.length === 1 && (await stat4(inputs[0])).isDirectory()) {
+    const dir = resolve6(inputs[0]);
+    for (const s2 of wanted) {
+      const found = [".spine", ".json"].map((e) => join5(dir, s2 + e)).find((f) => existsSync4(f));
+      if (found)
+        sources[s2] = found;
+      else
+        rows.push({ id: "G1", level: "error", message: `no ${s2}.spine in ${dir}` });
+    }
+    return { sources, rows };
+  }
+  const byName = new Map(inputs.map((f) => [basename6(f, extname4(f)), resolve6(f)]));
+  for (const [name, file] of byName)
+    if (!wanted.includes(name))
+      rows.push({ id: "G1", level: "error", message: `${file}: skeleton ${name} is in no group` });
+  for (const s2 of wanted) {
+    const file = byName.get(s2);
+    if (file)
+      sources[s2] = file;
+    else
+      rows.push({ id: "G1", level: "error", message: `no project for skeleton ${s2}` });
+  }
+  return { sources, rows };
+}
+async function loadDocs(sources, editor, temp, spine) {
+  const docs2 = {};
+  const files = {};
+  const rows = [];
+  let exe;
+  for (const [s2, src] of Object.entries(sources)) {
+    let json2 = src;
+    if (extname4(src).toLowerCase() === ".spine") {
+      exe ??= spineExecutable(spine);
+      if (!exe)
+        throw new Error("CLI_SPINE: a .spine input needs the Spine editor (--spine=exe or AUTOSPINE_SPINE)");
+      json2 = (await exportProject(exe, editor, src, join5(temp, "json", s2))).json;
+      if (basename6(json2, ".json") !== s2) {
+        rows.push({
+          id: "G1",
+          level: "error",
+          message: `${src} holds skeleton ${basename6(json2, ".json")}, not ${s2}`
+        });
+        continue;
+      }
+    }
+    files[s2] = json2;
+    docs2[s2] = JSON.parse((await readFile7(json2, "utf8")).replace(/^\uFEFF/, ""));
+  }
+  return { docs: docs2, files, rows };
+}
+var sha2562 = async (file) => createHash4("sha256").update(await readFile7(file)).digest("hex");
+async function readAtlases(dir, config, extensions) {
+  const out = {};
+  for (const g of config.groups) {
+    const file = extensions.map((e) => join5(dir, g.atlas + e)).find((f) => existsSync4(f));
+    out[g.name] = file ? parseAtlasPages(await readFile7(file, "utf8")) : null;
+  }
+  return out;
+}
+function tally(result) {
+  const errors = result.rows.filter((r) => r.level === "error").length;
+  return {
+    ...result,
+    pass: errors === 0,
+    errors,
+    warnings: result.rows.length - errors
+  };
+}
+async function checkGroupedDelivery(inputs, target, groupsPath, opts = {}) {
+  const spec = DELIVERY_TARGETS[target];
+  const { file, config, preset } = await readGroupsFile(groupsPath);
+  const found = await groupSources(inputs, config);
+  const temp = await mkdtemp3(join5(tmpdir2(), "autospine-groups-"));
+  try {
+    const loaded = await loadDocs(found.sources, spec.editor, temp, opts.spine);
+    const exportDir = opts.exportDir ? resolve6(opts.exportDir) : void 0;
+    const extensions = [
+      .../* @__PURE__ */ new Set([
+        String(preset?.packAtlas?.atlasExtension ?? spec.atlas),
+        spec.atlas
+      ])
+    ];
+    const atlases = exportDir ? await readAtlases(exportDir, config, extensions) : void 0;
+    const check = checkExportGroups(config, loaded.docs, atlases);
+    const rows = [...found.rows, ...loaded.rows, ...check.rows];
+    if (exportDir) {
+      const ext = String(preset?.extension ?? spec.skeleton);
+      for (const s2 of groupedSkeletons(config))
+        if (![ext, spec.skeleton].some((e) => existsSync4(join5(exportDir, s2 + e))))
+          rows.push({ id: "G1", level: "error", message: `no ${s2}${ext} in ${exportDir}` });
+      rows.push(...await checkExport(exportDir, target, "other"));
+    }
+    return tally({
+      target,
+      groupsFile: file,
+      ...exportDir ? { exportDir } : {},
+      sources: found.sources,
+      groups: check.groups,
+      shared: check.shared,
+      unshown: check.unshown,
+      totals: check.totals,
+      rows
+    });
+  } finally {
+    await rm4(temp, { recursive: true, force: true });
+  }
+}
+var failed = (output, images = false) => /\b(Error|Exception)\b/.test(output) || images && /not found/i.test(output);
+async function exportGroupedFiles(inputs, groupsPath, outDir, opts = {}) {
+  const { file, config, preset } = await readGroupsFile(groupsPath);
+  const target = opts.target ?? config.target;
+  if (!target || !(target in DELIVERY_TARGETS))
+    throw new Error(`CLI_DELIVERY_TARGET: give --target or "target" in the groups file (${Object.keys(DELIVERY_TARGETS).join(", ")})`);
+  const spec = DELIVERY_TARGETS[target];
+  const pack = preset?.packAtlas;
+  if (!preset || preset.class !== "export-binary" || !pack)
+    throw new Error('GROUPS_PRESET: "preset" is Spine export settings of class export-binary with packAtlas');
+  if (preset.packSource !== void 0 && preset.packSource !== "attachments")
+    throw new Error("GROUPS_PRESET: packSource is attachments (a group packs the images its attachments draw)");
+  const exe = spineExecutable(opts.spine);
+  if (!exe)
+    throw new Error("CLI_SPINE: export-grouped needs the Spine editor (--spine=exe or AUTOSPINE_SPINE)");
+  const out = resolve6(outDir);
+  if (existsSync4(out) && (await readdir5(out)).length)
+    throw new Error(`CLI_OUTPUT_EXISTS: ${out} is not empty`);
+  const reportPath = resolve6(opts.report ?? `${out}.report.json`);
+  const found = await groupSources(inputs, config);
+  for (const [s2, src] of Object.entries(found.sources))
+    if (extname4(src).toLowerCase() !== ".spine")
+      found.rows.push({
+        id: "G1",
+        level: "error",
+        message: `${s2}: export from the .spine project, not ${src}`
+      });
+  const before = {};
+  for (const [s2, src] of Object.entries(found.sources))
+    before[s2] = await sha2562(src);
+  const ext = String(preset.extension ?? spec.skeleton);
+  const atlasExt = String(pack.atlasExtension ?? spec.atlas);
+  const temp = await mkdtemp3(join5(tmpdir2(), "autospine-grouped-"));
+  const log = [];
+  const spine = async (args, images = false) => {
+    const run = await runSpine(exe, ["-u", spec.editor, ...args]);
+    log.push(`$ Spine ${["-u", spec.editor, ...args].join(" ")}
+${run.output.trim()}`);
+    if (run.code !== 0 || failed(run.output, images))
+      throw new Error(`CLI_SPINE: ${args.join(" ")} failed (${run.code}): ${run.output.trim().slice(-600)}`);
+    return run.output;
+  };
+  const report4 = {
+    groupsFile: file,
+    target,
+    editor: spec.editor,
+    output: out,
+    sources: found.sources,
+    sourcesSha256: before
+  };
+  const finish = async (rows, check, extra) => {
+    const after = {};
+    for (const [s2, src] of Object.entries(found.sources))
+      after[s2] = await sha2562(src);
+    const changed = Object.keys(before).filter((s2) => before[s2] !== after[s2]);
+    if (changed.length)
+      rows.push({
+        id: "G1",
+        level: "error",
+        message: `sources changed during the export: ${changed.join(", ")}`
+      });
+    const result = tally({
+      ...report4,
+      ...extra,
+      ...check ? {
+        groups: check.groups,
+        shared: check.shared,
+        unshown: check.unshown,
+        totals: check.totals
+      } : {},
+      sourcesUnchanged: !changed.length,
+      rows
+    });
+    await mkdir4(dirname6(reportPath), { recursive: true });
+    await writeFile5(reportPath, `${JSON.stringify(result, null, 2)}
+`);
+    await writeFile5(reportPath.replace(/\.json$/i, "") + ".spine.log", `${log.join("\n\n")}
+`);
+    return { ...result, report: reportPath };
+  };
+  try {
+    const loaded = await loadDocs(found.sources, spec.editor, temp, opts.spine);
+    const first = checkExportGroups(config, loaded.docs);
+    const blocking = [...found.rows, ...loaded.rows, ...first.rows];
+    if (blocking.some((r) => r.level === "error"))
+      return await finish(blocking, first, { blocked: true, outputFiles: {} });
+    const skelSettings = join5(temp, "skel-settings.json");
+    await writeFile5(skelSettings, JSON.stringify({ ...preset, packAtlas: null }));
+    for (const [s2, src] of Object.entries(found.sources)) {
+      await spine(["-i", src, "-o", join5(temp, "skel"), "-e", skelSettings]);
+      if (!existsSync4(join5(temp, "skel", s2 + ext)))
+        throw new Error(`CLI_SPINE: the export of ${src} wrote no ${s2}${ext}`);
+    }
+    const packSettings = join5(temp, "pack-settings.json");
+    await writeFile5(packSettings, JSON.stringify({ ...preset, packTarget: "single", packSource: "attachments" }));
+    await mkdir4(out, { recursive: true });
+    const atlases = {};
+    for (const [i, g] of config.groups.entries()) {
+      const dir = join5(temp, `group-${i + 1}`);
+      await mkdir4(join5(dir, "json"), { recursive: true });
+      const project2 = join5(dir, `${g.atlas}.spine`);
+      for (const s2 of g.skeletons) {
+        const json2 = join5(dir, "json", `${s2}.json`);
+        await writeFile5(json2, absoluteImages(await readFile7(loaded.files[s2], "utf8"), found.sources[s2]));
+        await spine(["-i", json2, "-o", project2, "-r", s2]);
+      }
+      await spine(["-i", project2, "-o", join5(dir, "out"), "-e", packSettings], true);
+      const atlas = join5(dir, "out", g.atlas + atlasExt);
+      if (!existsSync4(atlas))
+        throw new Error(`CLI_SPINE: group ${g.name} wrote no ${g.atlas}${atlasExt}`);
+      const pages = parseAtlasPages(await readFile7(atlas, "utf8"));
+      atlases[g.name] = pages;
+      for (const f of [basename6(atlas), ...pages.map((p) => p.file)]) {
+        if (existsSync4(join5(out, f)))
+          throw new Error(`CLI_OUTPUT_EXISTS: two groups write ${f}`);
+        await copyFile3(join5(dir, "out", f), join5(out, f));
+      }
+    }
+    for (const s2 of groupedSkeletons(config))
+      await copyFile3(join5(temp, "skel", s2 + ext), join5(out, s2 + ext));
+    const check = checkExportGroups(config, loaded.docs, atlases);
+    const rows = [...check.rows, ...await checkExport(out, target, "other")];
+    const outputFiles = {};
+    for (const f of (await readdir5(out)).sort())
+      outputFiles[f] = await sha2562(join5(out, f));
+    return await finish(rows, check, { blocked: false, outputFiles });
+  } finally {
+    await rm4(temp, { recursive: true, force: true });
+  }
+}
+function absoluteImages(text, project2) {
+  const doc = JSON.parse(text.replace(/^\uFEFF/, ""));
+  const images = doc.skeleton?.images;
+  if (!images)
+    throw new Error(`GROUPS_IMAGES: ${project2} has no images path; set it in Spine's skeleton`);
+  const abs = `${resolve6(dirname6(project2), images).replace(/\\/g, "/").replace(/\/+$/, "")}/`;
+  const m = /"images"\s*:\s*"(?:[^"\\]|\\.)*"/.exec(text);
+  if (!m)
+    throw new Error(`GROUPS_IMAGES: ${project2}: no images path in the export`);
+  const next = text.slice(0, m.index) + `"images": ${JSON.stringify(abs)}` + text.slice(m.index + m[0].length);
+  if (JSON.parse(next.replace(/^\uFEFF/, "")).skeleton?.images !== abs)
+    throw new Error(`GROUPS_IMAGES: ${project2}: the images path is not the skeleton's`);
+  return next;
+}
+
 // packages/cli/dist/index.js
 var usage = "Usage: autospine <compile-minimal|parse-png|parse-psd|mesh-png|mesh-asset|rig-chain> <input> <output.json> [manifest.json|part-id|cleanup-fraction] [cleanup-fraction] [--intent=rigid|chain|unknown] [--reference-profile=profile.json]";
 async function writeMesh(part, destination, cleanupArgument, options = {}) {
@@ -45137,7 +45662,7 @@ async function writeMesh(part, destination, cleanupArgument, options = {}) {
     throw new Error("Cleanup fraction must be a number between zero and one");
   const prepared = fraction === void 0 ? void 0 : prepareAlphaForMesh(decoded, part.alphaMask.width, part.alphaMask.height, fraction);
   const { mesh: mesh2, diagnostics } = generateMeshWithDiagnostics(part, prepared?.alpha ?? decoded, options);
-  await writeFile5(destination, `${JSON.stringify(mesh2, null, 2)}
+  await writeFile6(destination, `${JSON.stringify(mesh2, null, 2)}
 `, {
     encoding: "utf8",
     flag: "wx"
@@ -45173,6 +45698,8 @@ var characterUsage = `Character commands (ADR-017):
   autospine check-video-fit <plan.json> <build-dir> <new-dir> [--animation=name] [--video=file] [--start=s] [--ignore=slot,...]
   autospine deliver <plan.json> <build-dir> <delivery-dir> [<artist.json>] [--name=file] [--images=dir] [--spine=exe] [--spine-version=4.0.64] [--replace] [--force] [--no-video] [--no-reference] [--target=cocos|unity|unity-4.1] [--kind=type] [--large-board]
   autospine check-delivery <skeleton.json|project.spine> --target=cocos|unity|unity-4.1 [--kind=type] [--large-board] [--export=dir] [--folder=dir|--no-folder] [--spine=exe]
+  autospine check-delivery <projects-dir|project.spine...> --groups=export-groups.json --target=cocos|unity|unity-4.1 [--export=dir] [--spine=exe]
+  autospine export-grouped <projects-dir|project.spine...> <new-output-dir> --groups=export-groups.json [--target=cocos|unity|unity-4.1] [--report=file] [--spine=exe]
   autospine reduce-keys <input.json|input.spine> <new-output-dir> [--mode=both|fidelity|posable] [--fidelity-max=px] [--fidelity-rms=px] [--posable-max=px] [--posable-rms=px] [--fps=n] [--animations=a,b] [--kinds=bone,deform,slot,ik,transform,path] [--skip=name,...] [--lock=[animation::]timeline[@seconds],...] [--loops=a,b] [--baseline=original.json|.spine] [--color-tolerance=0..1] [--local-share=0..1] [--substeps=n] [--max-insertions=n] [--no-protect-events] [--spine=exe] [--spine-version=4.0.64] [--no-spine] [--images=dir] [--no-video] [--height=px] [--font=file]`;
 function deliveryFlags(flags, required) {
   const target = flags.get("target") || void 0;
@@ -45194,6 +45721,14 @@ ${characterUsage}`);
     ...kind ? { kind } : {},
     ...flags.has("large-board") ? { largeBoard: true } : {}
   };
+}
+function printGrouped(r) {
+  for (const g of r.groups ?? [])
+    console.log(`${g.name}: ${g.atlas}, ${g.images} images drawn, ${g.regions === null ? "no atlas checked" : `${g.regions} regions, ${g.pages.length}${g.maxPages ? `/${g.maxPages}` : ""} pages ${g.pages.map((p) => `${p.file} ${p.size}`).join(", ")}`}`);
+  if (r.totals)
+    console.log(`missing ${r.totals.missing}, other groups' or unused images ${r.totals.extra}, never shown but exported ${r.totals.unshown}, groups over maxPages ${r.totals.overPages}`);
+  for (const row of r.rows)
+    console.log(`${row.level === "error" ? "FAIL" : "WARN"} ${row.id}  ${row.message}`);
 }
 async function characterCommand(args) {
   const flags = new Map(args.filter((a) => a.startsWith("--")).map((a) => [a.slice(2).split("=")[0], a.split("=").slice(1).join("=")]));
@@ -45407,6 +45942,20 @@ ${characterUsage}`);
       return true;
     }
     case "check-delivery": {
+      if (flags.has("groups")) {
+        if (p.length < 2 || !flags.get("groups"))
+          throw new Error(characterUsage);
+        known2("target", "groups", "export", "spine");
+        const grouped = await checkGroupedDelivery(p.slice(1), deliveryFlags(flags, true).target, flags.get("groups"), {
+          ...flags.get("export") ? { exportDir: flags.get("export") } : {},
+          ...flags.get("spine") ? { spine: flags.get("spine") } : {}
+        });
+        printGrouped(grouped);
+        console.log(grouped.pass ? "MEETS THE GROUPED EXPORT RULES" : "NOT PASSED");
+        if (!grouped.pass)
+          process.exitCode = 2;
+        return true;
+      }
       if (p.length !== 2)
         throw new Error(characterUsage);
       known2("target", "kind", "large-board", "export", "spine", "folder", "no-folder");
@@ -45431,6 +45980,23 @@ ${characterUsage}`);
         console.log(`  - export images: ${(check.exportImageBytes / 1024 / 1024).toFixed(2)} MB as files; the texture budget counts the runtime format (e.g. WEBP quality 90)`);
       console.log(check.pass ? "MEETS THE DELIVERY CONVENTIONS" : "NOT PASSED");
       if (!check.pass)
+        process.exitCode = 2;
+      return true;
+    }
+    case "export-grouped": {
+      if (p.length < 3 || !flags.get("groups"))
+        throw new Error(characterUsage);
+      known2("target", "groups", "report", "spine");
+      const target = deliveryFlags(flags, false).target;
+      const result = await exportGroupedFiles(p.slice(1, -1), flags.get("groups"), p.at(-1), {
+        ...target ? { target } : {},
+        ...flags.get("report") ? { report: flags.get("report") } : {},
+        ...flags.get("spine") ? { spine: flags.get("spine") } : {}
+      });
+      printGrouped(result);
+      console.log(`report: ${result.report}`);
+      console.log(result.blocked ? "BLOCKED: nothing exported; fix the rows above in Spine and export again" : result.pass ? `EXPORTED ${Object.keys(result.outputFiles).length} files to ${result.output}` : "EXPORTED, NOT PASSED");
+      if (!result.pass)
         process.exitCode = 2;
       return true;
     }
@@ -45541,19 +46107,19 @@ async function main() {
   const intent = intentFlags[0]?.slice("--intent=".length) ?? "unknown";
   if (intent !== "rigid" && intent !== "chain" && intent !== "unknown")
     throw new Error(usage);
-  if (!source || !destination || resolve6(source) === resolve6(destination))
+  if (!source || !destination || resolve7(source) === resolve7(destination))
     throw new Error(usage);
   const profilePath = profileFlags[0]?.slice("--reference-profile=".length);
   if (profilePath === "")
     throw new Error(usage);
   const meshOptions = {
     intent,
-    referenceTopology: profilePath ? JSON.parse(await readFile7(profilePath, "utf8")) : void 0
+    referenceTopology: profilePath ? JSON.parse(await readFile8(profilePath, "utf8")) : void 0
   };
   if (command === "rig-chain" && !manifestPath && !extra) {
-    const input = JSON.parse(await readFile7(source, "utf8"));
+    const input = JSON.parse(await readFile8(source, "utf8"));
     const rig = generateChainRig(input);
-    await writeFile5(destination, `${JSON.stringify(rig, null, 2)}
+    await writeFile6(destination, `${JSON.stringify(rig, null, 2)}
 `, {
       encoding: "utf8",
       flag: "wx"
@@ -45561,22 +46127,22 @@ async function main() {
     return;
   }
   if (command === "compile-minimal" && !manifestPath) {
-    const input = JSON.parse(await readFile7(source, "utf8"));
+    const input = JSON.parse(await readFile8(source, "utf8"));
     const document2 = compileSpine40(input);
     const validation = validateSpine40(document2);
     if (validation.status !== "passed")
       throw new SpineCompileError(validation);
-    await writeFile5(destination, `${JSON.stringify(document2)}
+    await writeFile6(destination, `${JSON.stringify(document2)}
 `, "utf8");
     return;
   }
   if (command === "parse-png" && !extra) {
-    if (manifestPath && resolve6(manifestPath) === resolve6(destination))
+    if (manifestPath && resolve7(manifestPath) === resolve7(destination))
       throw new Error("Output path must not overwrite the input manifest");
-    const manifest = manifestPath ? JSON.parse(await readFile7(manifestPath, "utf8")) : void 0;
-    const name = basename6(resolve6(source));
+    const manifest = manifestPath ? JSON.parse(await readFile8(manifestPath, "utf8")) : void 0;
+    const name = basename7(resolve7(source));
     const asset = await parsePngParts(source, { id: name, name, manifest });
-    await writeFile5(destination, `${JSON.stringify(asset, null, 2)}
+    await writeFile6(destination, `${JSON.stringify(asset, null, 2)}
 `, {
       encoding: "utf8",
       flag: "wx"
@@ -45584,13 +46150,13 @@ async function main() {
     return;
   }
   if (command === "parse-psd" && !manifestPath && !extra) {
-    const name = basename6(source, extname4(source));
-    const asset = parsePsd(await readFile7(source), {
+    const name = basename7(source, extname5(source));
+    const asset = parsePsd(await readFile8(source), {
       id: name,
       name,
-      sourcePath: basename6(source)
+      sourcePath: basename7(source)
     });
-    await writeFile5(destination, `${JSON.stringify(asset, null, 2)}
+    await writeFile6(destination, `${JSON.stringify(asset, null, 2)}
 `, {
       encoding: "utf8",
       flag: "wx"
@@ -45598,25 +46164,25 @@ async function main() {
     return;
   }
   if (command === "mesh-png" && !extra) {
-    const name = basename6(source, extname4(source));
-    const header = await readFile7(source);
+    const name = basename7(source, extname5(source));
+    const header = await readFile8(source);
     if (header.length < 24)
       throw new Error("Input PNG header is incomplete");
-    const asset = await parsePngParts(dirname6(source), {
+    const asset = await parsePngParts(dirname7(source), {
       id: name,
       name,
-      sourcePath: basename6(source),
+      sourcePath: basename7(source),
       manifest: {
         width: header.readUInt32BE(16),
         height: header.readUInt32BE(20),
-        parts: [{ id: name, name, file: basename6(source), x: 0, y: 0, drawOrder: 0 }]
+        parts: [{ id: name, name, file: basename7(source), x: 0, y: 0, drawOrder: 0 }]
       }
     });
     await writeMesh(asset.parts[0], destination, manifestPath, meshOptions);
     return;
   }
   if (command === "mesh-asset" && manifestPath) {
-    const asset = JSON.parse(await readFile7(source, "utf8"));
+    const asset = JSON.parse(await readFile8(source, "utf8"));
     const validation = validateAssetSpec(asset);
     if (validation.status === "error")
       throw new AssetParseError(validation);
