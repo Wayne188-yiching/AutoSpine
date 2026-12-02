@@ -33669,7 +33669,7 @@ async function buildJobFile(jobPath) {
 }
 
 // packages/cli/dist/version.js
-var AUTOSPINE_VERSION = "0.5.26";
+var AUTOSPINE_VERSION = "0.5.29";
 
 // packages/mcp/dist/api-schema.js
 function advertisedSchema(schema) {

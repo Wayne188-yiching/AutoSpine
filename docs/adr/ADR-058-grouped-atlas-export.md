@@ -1,7 +1,7 @@
 # ADR-058 — grouped atlas export
 
 Status: Accepted (on branch, waiting for review)
-Date: 2026-12-02 (plugin version set at merge)
+Date: 2026-12-02 (plugin 0.5.29)
 Builds on: ADR-053 (game-runtime delivery), ADR-054 (delivery item folder)
 
 ## Context
